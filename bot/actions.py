@@ -153,6 +153,16 @@ async def append(rbx, cmd: dict, attempts: int = APPEND_ATTEMPTS) -> None:
     raise RobloxError("BotQueue is busy; could not queue the action. Try again.")
 
 
+async def queue(rbx, cmd: dict) -> None:
+    """Append a command, then ping the lobby servers so one picks it up at once."""
+    await append(rbx, cmd)
+    log.info("Queued %s %s for %s (Discord %s)", cmd["Action"], cmd["Id"], cmd["Arg"].get("UserId", "-"), cmd["By"]["DiscordId"])
+    try:
+        await rbx.publish({"Kind": "BotQueue"})
+    except Exception as e:  # lobby servers also check the queue every 60 seconds
+        log.warning("MessagingService ping failed: %s", e)
+
+
 async def links(rbx) -> dict:
     v = await rbx.get_entry(STORE_SETTINGS, LINKS_KEY)
     return v if isinstance(v, dict) else {}
@@ -227,12 +237,11 @@ async def run(rbx, results: Results, actor: Actor, action: str, arg: dict, *,
 
     cmd = make_command(action, arg, discord_id=actor.discord_id, discord_name=actor.discord_name, role=actor.role)
     fut = results.watch(cmd["Id"])
-    await append(rbx, cmd)
-    log.info("Queued %s %s for %s (Discord %s)", action, cmd["Id"], arg.get("UserId", "-"), actor.discord_id)
     try:
-        await rbx.publish({"Kind": "BotQueue"})
-    except Exception as e:  # lobby servers also check every 60 seconds
-        log.warning("MessagingService ping failed: %s", e)
+        await queue(rbx, cmd)
+    except Exception:
+        fut.cancel()
+        raise
 
     try:
         row = await asyncio.wait_for(asyncio.shield(fut), timeout=wait)
@@ -297,7 +306,7 @@ async def ban_fallback(rbx, results: Results, actor: Actor, action: str, arg: di
 
     record_cmd = make_command(action, {**arg, "AlreadyBanned": True},
                               discord_id=actor.discord_id, discord_name=actor.discord_name, role=actor.role)
-    await append(rbx, record_cmd)
+    await queue(rbx, record_cmd)
     days = f" for {seconds // 86400} days" if seconds else " permanently"
     return Outcome(True, f"No lobby server answered within 2 minutes, so the player was banned{days} directly "
                          f"through Roblox. The case will be updated when a lobby server starts.")
