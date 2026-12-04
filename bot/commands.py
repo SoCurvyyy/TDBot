@@ -1,5 +1,5 @@
-"""Slash commands /case, /open, /rules, /stage. Only members with a staff role (SPEC section 4) may use them.
-Replies are ephemeral (visible only to the staff member who ran the command)."""
+"""Slash commands /case, /open, /rules, /stage, /link, /unlink. Only members with a staff role (SPEC section 4)
+may use them. Replies are ephemeral (visible only to the staff member who ran the command)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import math
 import discord
 from discord import app_commands
 
-from . import embeds
+from . import actions, embeds, views
 from . import rules as R
 from .config import Config
 from .roblox import STORE_OPEN, Roblox, RobloxError
@@ -102,10 +102,48 @@ def setup(tree: app_commands.CommandTree, cfg: Config, rbx: Roblox) -> None:
             await interaction.followup.send(f"{name} (`{uid}`) has no case.", ephemeral=True)
             return
         pages = embeds.case_pages(record)
+        actor = views.actor_for(interaction)
         if len(pages) == 1:
-            await interaction.followup.send(embed=pages[0], ephemeral=True)
+            view = views.add_case_buttons(discord.ui.View(timeout=600), record, actor.role if actor else "TrialMod")
         else:
-            await interaction.followup.send(embed=pages[0], view=Pager(pages, interaction.user.id), ephemeral=True)
+            view = views.add_case_buttons(Pager(pages, interaction.user.id), record, actor.role if actor else "TrialMod", first_row=1)
+        await interaction.followup.send(embed=pages[0], view=view, ephemeral=True)
+
+    @tree.command(name="link", description="Link your Discord account to your Roblox staff account", guild=guild)
+    @app_commands.describe(show="Leave empty to get a link code, or pick status to see your current link")
+    @app_commands.choices(show=[app_commands.Choice(name="status", value="status")])
+    @staff_only
+    async def link(interaction: discord.Interaction, show: app_commands.Choice[str] | None = None):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        actor = views.actor_for(interaction)
+        if show is not None:
+            entry = (await actions.links(rbx)).get(str(interaction.user.id))
+            if isinstance(entry, dict) and entry.get("UserId"):
+                text = (f"Linked to Roblox account {entry.get('Name')} (`{entry['UserId']}`) "
+                        f"{embeds.ts(entry.get('At'))}. Actions run as that account, at the lower of your Discord "
+                        f"role and its AUTD group role.")
+            else:
+                text = "Not linked. Run /link to get a code."
+            await interaction.followup.send(text, ephemeral=True)
+            return
+        if not actions.allowed(actor.role, "LinkStart"):
+            await interaction.followup.send(actions.denied_message("LinkStart"), ephemeral=True)
+            return
+        code = actions.link_code()
+        cmd = actions.make_command("LinkStart", {"Code": code}, discord_id=actor.discord_id,
+                                   discord_name=actor.discord_name, role=actor.role)
+        await actions.queue(rbx, cmd)
+        await interaction.followup.send(
+            f"In Roblox, open the Staff Panel, go to the Discord tab, enter **{code}** within 15 minutes.", ephemeral=True
+        )
+
+    @tree.command(name="unlink", description="Remove the link between your Discord and Roblox accounts", guild=guild)
+    @staff_only
+    async def unlink(interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        actor = views.actor_for(interaction)
+        outcome = await actions.run(rbx, interaction.client.results, actor, "Unlink", {})
+        await views.deliver(interaction, outcome)
 
     @tree.command(name="open", description="Cases needing attention, newest first", guild=guild)
     @staff_only

@@ -79,8 +79,17 @@ def incident(record: dict, inc: dict) -> discord.Embed:
     if inc.get("Paused"):
         e.add_field(name="Note", value="Recorded while enforcement was paused.", inline=False)
     e.add_field(name="Evidence", value=evidence_block(inc.get("Evidence")), inline=False)
-    e.set_footer(text=f"Place {inc.get('Place', '-')} | Group {str(inc.get('Group', '-'))[:40]}")
+    number = incident_number(record, inc)
+    e.set_footer(text=(f"Incident #{number} | " if number else "") + f"Place {inc.get('Place', '-')} | Group {str(inc.get('Group', '-'))[:40]}")
     return e
+
+
+def incident_number(record: dict, inc: dict) -> int | None:
+    """1-based position in the case's Incidents list: the Index the game's Clear action uses."""
+    for i, x in enumerate(record.get("Incidents") or [], start=1):
+        if x is inc or (x.get("Rule") == inc.get("Rule") and x.get("Group") == inc.get("Group")):
+            return i
+    return None
 
 
 def ban(record: dict) -> discord.Embed:
@@ -199,16 +208,16 @@ def case_pages(record: dict) -> list[discord.Embed]:
         ]
         head.add_field(name="Last staff actions", value=clip("\n".join(lines)), inline=False)
 
-    incs = list(reversed(record.get("Incidents") or []))  # newest first
+    incs = list(reversed(list(enumerate(record.get("Incidents") or [], start=1))))  # (number, incident), newest first
     pages_n = max(1, math.ceil(len(incs) / INCIDENTS_PER_PAGE))
     head.description = f"{len(incs)} incident(s) on record."
     pages = [head]
     for p in range(pages_n if incs else 0):
         chunk = incs[p * INCIDENTS_PER_PAGE : (p + 1) * INCIDENTS_PER_PAGE]
         e = discord.Embed(title=f"Case {R.case_id(record)}: incidents", color=color)
-        for inc in chunk:
+        for number, inc in chunk:
             flags = [f for f, on in (("Shadow", inc.get("Shadow")), ("Cleared", inc.get("Cleared")), ("Paused", inc.get("Paused"))) if on]
-            name = f"{inc.get('Rule')} ({inc.get('Tier')})" + (f" [{', '.join(flags)}]" if flags else "")
+            name = f"#{number} {inc.get('Rule')} ({inc.get('Tier')})" + (f" [{', '.join(flags)}]" if flags else "")
             ev = evidence_block(inc.get("Evidence"), limit=700)
             extra = f"\nCleared by {inc['ClearedBy']}" if inc.get("ClearedBy") else ""
             e.add_field(name=clip(name, 256), value=clip(f"{ts(inc.get('At'))}{extra}\n{ev}"), inline=False)
