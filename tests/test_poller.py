@@ -1,0 +1,141 @@
+"""Offline tests: python -m unittest discover -s tests"""
+
+import asyncio
+import json
+import tempfile
+import time
+import unittest
+
+from bot import rules as R
+from bot.commands import hist_stats
+from bot.poller import Poller
+from bot.store import Store
+
+NOW = int(time.time())
+
+
+def inc(rule, group, at=NOW, tier=None, **kw):
+    return {"Rule": rule, "Tier": tier or R.RULES[rule]["tier"], "At": at, "Group": group,
+            "Place": 1, "Job": "j", "Evidence": json.dumps({"x": 1}), **kw}
+
+
+class FakeRoblox:
+    def __init__(self):
+        self.index, self.cases, self.audit = {}, {}, []
+
+    async def list_ordered(self, store, n):
+        return sorted(((str(k), v) for k, v in self.index.items()), key=lambda kv: -kv[1])[:n]
+
+    async def get_case(self, uid):
+        return json.loads(json.dumps(self.cases.get(uid))) if uid in self.cases else None
+
+    async def get_audit(self):
+        return list(self.audit)
+
+
+class PollerTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.rbx = FakeRoblox()
+        self.sent = []
+
+        async def send(key, embed):
+            self.sent.append((key, embed.title))
+
+        self.p = Poller(self.rbx, Store(self.tmp.name), send)
+
+    def tearDown(self):
+        self.p.store.db.close()
+        self.tmp.cleanup()
+
+    def poll(self):
+        return asyncio.run(self.p.poll())
+
+    def put(self, uid, status="Open", incidents=(), t=None, **kw):
+        t = t or NOW
+        self.rbx.cases[uid] = {"V": 1, "UserId": uid, "Name": f"P{uid}", "CaseNumber": 1, "Status": status,
+                               "Created": t, "Updated": t, "Incidents": list(incidents), **kw}
+        self.rbx.index[uid] = t
+
+    def test_first_poll_seeds_silently_then_posts_new_only_once(self):
+        self.put(1, incidents=[inc("Remote.Malformed", "g1")])
+        self.rbx.audit = [{"At": NOW, "By": 9, "ByName": "Mod", "Action": "Clear", "Detail": "x"}]
+        self.poll()
+        self.assertEqual(self.sent, [])
+
+        self.put(1, incidents=[inc("Remote.Malformed", "g1"), inc("Summon.Location", "g2")], t=NOW + 5)
+        self.rbx.audit.append({"At": NOW + 5, "By": 9, "ByName": "Mod", "Action": "Confirm", "Detail": "y"})
+        self.poll()
+        self.assertEqual(self.sent, [("cases", "New incident: Summon.Location"), ("audit", "Staff action: Confirm")])
+
+        self.sent.clear()
+        self.poll()
+        self.poll()
+        self.assertEqual(self.sent, [], "nothing may be posted twice")
+
+    def test_ban_then_unban_after_leaving_index(self):
+        self.poll()  # seed empty
+        self.put(2, incidents=[inc("Arrival.ForgedHandoff", "a"), inc("Arrival.ForgedHandoff", "b")])
+        self.poll()
+        self.rbx.cases[2]["Status"] = "Banned"
+        self.rbx.cases[2]["Ban"] = {"At": NOW, "By": "Auto", "Rule": "Arrival.ForgedHandoff", "Tier": "Critical", "Count": 2, "CaseId": "AC-2-1"}
+        self.rbx.index[2] = NOW + 10
+        self.sent.clear()
+        self.poll()
+        self.assertEqual(self.sent, [("bans", "Banned: P2")])
+
+        # Unban removes the case from the Open index in the game.
+        self.rbx.cases[2].update(Status="Unbanned", Ban=None,
+                                 Actions=[{"At": NOW + 20, "By": 7, "ByName": "Admin", "Action": "Unban", "Detail": "appeal"}])
+        del self.rbx.index[2]
+        self.sent.clear()
+        self.poll()
+        self.assertEqual(self.sent, [("bans", "Unbanned: P2")])
+        self.sent.clear()
+        self.poll()
+        self.assertEqual(self.sent, [])
+
+    def test_failed_send_is_retried_not_lost(self):
+        self.poll()
+        self.put(3, incidents=[inc("Remote.WrongDirection", "g")])
+        calls = {"n": 0}
+        orig = self.p.send
+
+        async def flaky(key, embed):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("discord down")
+            await orig(key, embed)
+
+        self.p.send = flaky
+        r = self.poll()
+        self.assertEqual(len(r.failures), 1)
+        self.poll()
+        self.assertEqual(self.sent, [("cases", "New incident: Remote.WrongDirection")])
+
+    def test_independent_count_matches_game(self):
+        rec = {"Incidents": [
+            inc("Remote.Malformed", "g1"), inc("Summon.Location", "g1"),  # same group counts once
+            inc("Lobby.FastStart", "g2"),
+            inc("Lobby.FastStart", "g3", Shadow=True),
+            inc("Lobby.FastStart", "g4", Cleared=True),
+            inc("Lobby.FastStart", "g5", at=NOW - 31 * 86400),
+        ]}
+        self.assertEqual(R.independent(rec, "Medium"), 2)
+
+    def test_stage_stats_match_game(self):
+        # 100 samples: 1 in bucket 9 (<=45s), 99 in bucket 12 (<=120s). Target = 1 -> p1 = edge below bucket 9 = 30.
+        h = {"N": 100, "Sum": 100 * 100, "Counts": {"9": 1, "12": 99}}
+        s = hist_stats(h)
+        self.assertEqual((s["N"], s["Average"], s["P1"]), (100, 100.0, 30))
+        self.assertEqual(hist_stats(None), {"N": 0})
+
+    def test_rule_modes(self):
+        s = {"Rules": {"Remote.Flood": {"Off": True}, "Remote.Malformed": {"Shadow": False}}}
+        self.assertEqual(R.rule_mode(s, "Remote.Flood"), "Off")
+        self.assertEqual(R.rule_mode(s, "Remote.Malformed"), "Enforce")
+        self.assertEqual(R.rule_mode(s, "Battle.FastClear"), "Shadow")
+
+
+if __name__ == "__main__":
+    unittest.main()
