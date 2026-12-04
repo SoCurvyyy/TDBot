@@ -22,8 +22,11 @@ def inc(rule, group, at=NOW, tier=None, **kw):
 class FakeRoblox:
     def __init__(self):
         self.index, self.cases, self.audit = {}, {}, []
+        self.index_error = None  # set to a RobloxError to make the Open index read fail
 
     async def list_ordered(self, store, n):
+        if self.index_error:
+            raise self.index_error
         return sorted(((str(k), v) for k, v in self.index.items()), key=lambda kv: -kv[1])[:n]
 
     async def get_case(self, uid):
@@ -94,6 +97,59 @@ class PollerTest(unittest.TestCase):
         self.sent.clear()
         self.poll()
         self.assertEqual(self.sent, [])
+
+    def test_index_read_fails_audit_still_posts_after_its_own_first_poll(self):
+        from bot.roblox import RobloxError
+
+        self.rbx.index_error = RobloxError("HTTP 403: required scope <universe.ordered-data-store.scope.entry:read> is missing")
+        self.rbx.audit = [{"At": NOW, "By": 9, "ByName": "Mod", "Action": "Clear", "Detail": "old"}]
+        self.put(7, incidents=[inc("Remote.Malformed", "g1")])
+
+        with self.assertLogs("autd.poller", "WARNING") as logs:
+            r = self.poll()  # audit's first read: seeds silently; cases cannot be read
+        self.assertEqual(self.sent, [])
+        self.assertTrue(any("open index" in f for f in r.failures))
+        self.assertTrue(any("NOT being posted" in line for line in logs.output))
+        self.assertTrue(self.p.store.is_seeded("audit"))
+        self.assertFalse(self.p.store.is_seeded("cases"))
+
+        self.rbx.audit.append({"At": NOW + 1, "By": 9, "ByName": "Mod", "Action": "LinkStart", "Detail": "new"})
+        with self.assertLogs("autd.poller", "WARNING"):  # warns again every poll
+            self.poll()
+        self.assertEqual(self.sent, [("audit", "Staff action: LinkStart")])
+
+        # Index comes back: its own first read seeds silently, then new incidents post.
+        self.rbx.index_error = None
+        self.sent.clear()
+        self.poll()
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.p.store.is_seeded("cases"))
+        self.put(7, incidents=[inc("Remote.Malformed", "g1"), inc("Summon.Location", "g2")], t=NOW + 5)
+        self.poll()
+        self.assertEqual(self.sent, [("cases", "New incident: Summon.Location")])
+
+    def test_audit_post_refused_by_discord_does_not_abort_poll_and_retries(self):
+        self.poll()  # seed both
+        self.rbx.audit = [{"At": NOW, "By": 9, "ByName": "Mod", "Action": "Pause", "Detail": "x"}]
+        self.put(8, incidents=[inc("Remote.WrongDirection", "g")])
+        orig = self.p.send
+
+        async def no_audit_access(key, embed, view=None):
+            if key == "audit":
+                raise RuntimeError("403 Forbidden (error code: 50001): Missing Access")
+            await orig(key, embed, view)
+
+        self.p.send = no_audit_access
+        r = self.poll()  # must not raise
+        self.assertTrue(any("CH_AUDIT" in f for f in r.failures))
+        self.assertEqual(self.sent, [("cases", "New incident: Remote.WrongDirection")])
+        self.p.send = orig
+        self.poll()
+        self.assertEqual(self.sent[-1], ("audit", "Staff action: Pause"))
+
+    def test_old_single_seeded_flag_still_counts(self):
+        self.p.store.set_meta("seeded", "1")
+        self.assertTrue(self.p.store.is_seeded("cases") and self.p.store.is_seeded("audit"))
 
     def test_failed_send_is_retried_not_lost(self):
         self.poll()
