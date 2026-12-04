@@ -48,7 +48,7 @@ All stores use the default scope `global`.
 | `AUTD_Security_Cases_v1` | `U<userId>` | One case per player (schema below) |
 | `AUTD_Security_Open_v1` (ordered) | `<userId>` → unix time last updated | Cases needing attention, newest first |
 | `AUTD_Security_Settings_v1` | `Global` | `{PauseAll, Rules={[ruleId]={Shadow?,Off?}}, UpdatedAt, UpdatedBy}` |
-| `AUTD_Security_Settings_v1` | `Audit` | List of the last 100 staff actions `{At, By, ByUserId, Action, Detail}` (check the actual shape in StaffPanel.lua `audit()`) |
+| `AUTD_Security_Settings_v1` | `Audit` | Plain list, oldest first, of the last 200 staff actions `{At, By (userId), ByName, Action, Detail}` (from StaffPanel.lua `audit()`). `Detail` may be a string or a table |
 | `AUTD_Security_Links_v1` | `L<userId>` / `R<userId>` | Association links / association results |
 | `AUTD_Security_Runs_v1` | `H:<Mode>:<World>:<Stage>:<Diff>` | Clear-time and gem histograms per stage |
 
@@ -89,6 +89,16 @@ All stores use the default scope `global`.
 - `/stage <mode> <world> <stage> <difficulty>`: real-player clear stats (sample count, average, 1st percentile).
 
 **Style:** plain, professional embeds, no emoji, one accent color per tier. Times use Discord's `<t:unix:R>` format.
+
+**Implementation notes (Phase 1, as built):**
+- The first poll on a fresh cache records everything already in the stores without posting it. Only activity after that is posted.
+- An incident is identified by `Rule|Group` (the game stores one per rule per group). An alert is marked as sent in SQLite only after Discord accepts it, so failures retry and nothing is posted twice.
+- The poller reads up to 500 entries of the Open index. The game removes a case from the index on unban or clear, so the bot also re-reads any cached case that drops out of the index. That is how Unbanned is detected.
+- Other status changes (Confirmed, Cleared, Review) post a short embed to `CH_CASES`. A case reopening because of a new incident only posts the incident.
+- More than 10 new incidents on one case, or 20 new audit entries, in one poll are summarised instead of flooding the channel.
+- Slash command replies are ephemeral (only the staff member sees them). Commands are registered to `GUILD_ID` only.
+- The service runs a copy of `bot/` from `/opt/autd-bot/app` (home folders are not readable by the `autd-bot` user). `deploy/update.sh` refreshes that copy.
+- Rule tiers and descriptions in `bot/rules.py` are copied from `Security.Config` (Version "2026-12-03 v3"). Update both together.
 
 ## 4. Discord roles → permissions (must match the game)
 | Discord role | Game role | Allowed |
