@@ -39,7 +39,7 @@ class PollerTest(unittest.TestCase):
         self.rbx = FakeRoblox()
         self.sent = []
 
-        async def send(key, embed):
+        async def send(key, embed, view=None):
             self.sent.append((key, embed.title))
 
         self.p = Poller(self.rbx, Store(self.tmp.name), send)
@@ -101,11 +101,11 @@ class PollerTest(unittest.TestCase):
         calls = {"n": 0}
         orig = self.p.send
 
-        async def flaky(key, embed):
+        async def flaky(key, embed, view=None):
             calls["n"] += 1
             if calls["n"] == 1:
                 raise RuntimeError("discord down")
-            await orig(key, embed)
+            await orig(key, embed, view)
 
         self.p.send = flaky
         r = self.poll()

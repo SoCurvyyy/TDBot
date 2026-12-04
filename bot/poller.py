@@ -16,7 +16,7 @@ from typing import Awaitable, Callable
 
 import discord
 
-from . import embeds
+from . import embeds, views
 from . import rules as R
 from .roblox import STORE_OPEN, Roblox, RobloxError
 from .store import Store
@@ -29,7 +29,7 @@ MAX_PER_CASE = 10        # incident alerts per case per poll before summarising
 MAX_AUDIT = 20           # audit alerts per poll before summarising
 INDEXED = {"Open", "Review", "Confirmed", "Banned"}
 
-Send = Callable[[str, discord.Embed], Awaitable[None]]  # (channel key, embed)
+Send = Callable[..., Awaitable[None]]  # (channel key, embed, view=None)
 
 
 @dataclass
@@ -125,7 +125,7 @@ class Poller:
 
         for n, inc in enumerate(new):
             if n < MAX_PER_CASE:
-                await self.send("cases", embeds.incident(record, inc))
+                await self.send("cases", embeds.incident(record, inc), view=views.alert_view(record))
                 res.posted += 1
             self.store.add_incident(uid, R.incident_key(inc))
         if len(new) > MAX_PER_CASE:
@@ -142,7 +142,7 @@ class Poller:
         status = record.get("Status")
         if status != old_status:
             if status == "Banned":
-                await self.send("bans", embeds.ban(record))
+                await self.send("bans", embeds.ban(record), view=views.alert_view(record))
                 res.posted += 1
             elif status == "Unbanned" and old_status is not None:
                 await self.send("bans", embeds.unban(record))
@@ -150,7 +150,7 @@ class Poller:
             elif old_status is not None and not (new and status in ("Open", "Review")):
                 # Other changes (Confirmed, Cleared, Review...). Skipped when the change is
                 # just a case reopening because of the incident alert posted above.
-                await self.send("cases", embeds.status_change(record, old_status))
+                await self.send("cases", embeds.status_change(record, old_status), view=views.alert_view(record))
                 res.posted += 1
         self.store.save_case(uid, record, indexed)
 

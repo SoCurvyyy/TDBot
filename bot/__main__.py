@@ -9,7 +9,7 @@ import sys
 import discord
 from discord import app_commands
 
-from . import commands, config
+from . import actions, commands, config, views
 from .poller import Poller, run_forever
 from .roblox import Roblox
 from .store import Store
@@ -24,6 +24,7 @@ class Bot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.rbx = Roblox(cfg.roblox_api_key, cfg.universe_id)
         self.store = Store(cfg.state_dir)
+        self.results = actions.Results(self.rbx)
         self.poller = Poller(self.rbx, self.store, self.post)
         self.ready_event = asyncio.Event()
         self.channels = {"cases": cfg.ch_cases, "bans": cfg.ch_bans, "audit": cfg.ch_audit}
@@ -37,6 +38,7 @@ class Bot(discord.Client):
         )
 
     async def setup_hook(self) -> None:
+        self.add_dynamic_items(views.ActionButton)  # buttons on alerts keep working after a restart
         self.loop.create_task(self._sync_commands())
         self.loop.create_task(run_forever(self.poller, self.cfg.poll_seconds, self.ready_event))
 
@@ -70,10 +72,11 @@ class Bot(discord.Client):
     async def on_guild_join(self, guild: discord.Guild) -> None:
         log.info("Joined server %s (%s)", guild.name, guild.id)
 
-    async def post(self, key: str, embed: discord.Embed) -> None:
+    async def post(self, key: str, embed: discord.Embed, view: discord.ui.View | None = None) -> None:
         cid = self.channels[key]
         channel = self.get_channel(cid) or await self.fetch_channel(cid)
-        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+        kw = {"view": view} if view is not None and view.children else {}
+        await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none(), **kw)
 
     async def close(self) -> None:
         await self.rbx.close()
