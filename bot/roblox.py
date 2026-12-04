@@ -1,12 +1,15 @@
-"""Read-only Roblox access: Open Cloud data stores and the public users API.
+"""Roblox access: Open Cloud data stores, MessagingService, user restrictions and public user/group APIs.
 
-Phase 1 is read-only by design: this module only issues GET requests to Open Cloud.
+Writes are limited to what SPEC section 5 allows: the Settings/BotQueue key (append only, done in
+actions.py), one MessagingService ping topic, and the ban fallback. Case records are never written.
 The API key travels in a request header and is never logged.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import logging
 import random
@@ -18,7 +21,9 @@ log = logging.getLogger("autd.roblox")
 
 OC = "https://apis.roblox.com"
 USERS = "https://users.roblox.com"
+GROUPS = "https://groups.roblox.com"
 SCOPE = "global"
+TOPIC = "AUTDSecurity"
 
 STORE_CASES = "AUTD_Security_Cases_v1"
 STORE_OPEN = "AUTD_Security_Open_v1"
@@ -28,6 +33,10 @@ STORE_RUNS = "AUTD_Security_Runs_v1"
 
 class RobloxError(Exception):
     """A request failed after retries. The message never contains the API key."""
+
+
+class VersionConflict(Exception):
+    """A conditional data store write lost a race (HTTP 409 or 412)."""
 
 
 class Roblox:
@@ -41,13 +50,22 @@ class Roblox:
         self._pub = httpx.AsyncClient(
             base_url=USERS, headers={"User-Agent": "autd-bot"}, timeout=httpx.Timeout(15.0)
         )
+        self._groups = httpx.AsyncClient(
+            base_url=GROUPS, headers={"User-Agent": "autd-bot"}, timeout=httpx.Timeout(15.0)
+        )
+
+    @property
+    def universe_id(self) -> int:
+        return self._uid
 
     async def close(self) -> None:
         await self._oc.aclose()
         await self._pub.aclose()
+        await self._groups.aclose()
 
     async def _request(self, client: httpx.AsyncClient, method: str, url: str, **kw) -> httpx.Response | None:
-        """Send with backoff on 429 / 5xx / network errors. Returns None on 404."""
+        """Send with backoff on 429 / 5xx / network errors. Returns None on 404.
+        Raises VersionConflict on 409 / 412 (conditional writes)."""
         delay = 1.0
         last = ""
         for attempt in range(5):
@@ -60,6 +78,8 @@ class Roblox:
                     return None
                 if r.status_code < 400:
                     return r
+                if r.status_code in (409, 412):
+                    raise VersionConflict(f"HTTP {r.status_code}")
                 last = f"HTTP {r.status_code}"
                 if r.status_code == 429 or r.status_code >= 500:
                     retry_after = r.headers.get("retry-after")
@@ -73,7 +93,75 @@ class Roblox:
                 delay = min(delay * 2, 30)
         raise RobloxError(f"{method} {url.split('?')[0]} failed after retries ({last})")
 
-    # ---------------------------------------------------------------- data stores (GET only)
+    # ---------------------------------------------------------------- data stores
+    async def get_entry_versioned(self, store: str, key: str) -> tuple[Any | None, str | None]:
+        """(value, roblox-entry-version). (None, None) when the key does not exist."""
+        r = await self._request(
+            self._oc,
+            "GET",
+            f"/datastores/v1/universes/{self._uid}/standard-datastores/datastore/entries/entry",
+            params={"datastoreName": store, "entryKey": key, "scope": SCOPE},
+        )
+        if r is None:
+            return None, None
+        return r.json(), r.headers.get("roblox-entry-version")
+
+    async def set_entry(self, store: str, key: str, value: Any, *, match_version: str | None) -> None:
+        """Conditional write: matchVersion when the key exists, exclusiveCreate when it does not.
+        Raises VersionConflict if another writer got there first."""
+        body = json.dumps(value, separators=(",", ":")).encode()
+        params = {"datastoreName": store, "entryKey": key, "scope": SCOPE}
+        if match_version:
+            params["matchVersion"] = match_version
+        else:
+            params["exclusiveCreate"] = "true"
+        await self._request(
+            self._oc,
+            "POST",
+            f"/datastores/v1/universes/{self._uid}/standard-datastores/datastore/entries/entry",
+            params=params,
+            content=body,
+            headers={
+                "content-type": "application/json",
+                "content-md5": base64.b64encode(hashlib.md5(body).digest()).decode(),
+            },
+        )
+
+    async def publish(self, message: dict) -> None:
+        """MessagingService ping on the AUTDSecurity topic. The message is JSON text."""
+        await self._request(
+            self._oc,
+            "POST",
+            f"/messaging-service/v1/universes/{self._uid}/topics/{TOPIC}",
+            json={"message": json.dumps(message, separators=(",", ":"))},
+        )
+
+    async def ban_user(self, user_id: int, *, seconds: int | None, display_reason: str, private_reason: str) -> None:
+        """Ban fallback (SPEC 5): game join restriction through the User Restrictions API. Never used to unban."""
+        restriction = {
+            "active": True,
+            "displayReason": display_reason[:400],
+            "privateReason": private_reason[:1000],
+            "excludeAltAccounts": False,
+        }
+        if seconds:
+            restriction["duration"] = f"{int(seconds)}s"
+        await self._request(
+            self._oc,
+            "PATCH",
+            f"/cloud/v2/universes/{self._uid}/user-restrictions/{user_id}",
+            params={"updateMask": "gameJoinRestriction"},
+            json={"gameJoinRestriction": restriction},
+        )
+
+    async def group_rank(self, user_id: int, group_id: int) -> int:
+        """AUTD group rank of a user (0 if not in the group), from the public groups API."""
+        r = await self._request(self._groups, "GET", f"/v2/users/{user_id}/groups/roles")
+        for g in (r.json().get("data") if r else None) or []:
+            if (g.get("group") or {}).get("id") == group_id:
+                return int((g.get("role") or {}).get("rank") or 0)
+        return 0
+
     async def get_entry(self, store: str, key: str) -> Any | None:
         """Standard data store entry, decoded from JSON. None if the key does not exist."""
         r = await self._request(
