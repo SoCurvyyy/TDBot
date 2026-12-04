@@ -137,5 +137,24 @@ class PollerTest(unittest.TestCase):
         self.assertEqual(R.rule_mode(s, "Battle.FastClear"), "Shadow")
 
 
+class ConfigTest(unittest.TestCase):
+    def test_several_role_ids_per_level(self):
+        import os
+        from unittest import mock
+
+        from bot import config
+
+        env = {"DISCORD_TOKEN": "t", "ROBLOX_API_KEY": "k", "UNIVERSE_ID": "1", "GUILD_ID": "2",
+               "CH_CASES": "3", "CH_BANS": "4", "CH_AUDIT": "5",
+               "ROLE_OWNER": "11,12, 13", "ROLE_ADMIN": "21 | 22", "ROLE_MOD": "31", "ROLE_TRIALMOD": ""}
+        with mock.patch.dict(os.environ, env, clear=True):
+            cfg = config.load()
+        self.assertEqual(cfg.roles["OWNER"], {11, 12, 13})
+        self.assertEqual(cfg.roles["ADMIN"], {21, 22})
+        self.assertEqual(cfg.roles["TRIALMOD"], set())
+        self.assertEqual(cfg.staff_role_ids, {11, 12, 13, 21, 22, 31})
+        self.assertNotIn("discord_token", repr(cfg))
+
+
 if __name__ == "__main__":
     unittest.main()

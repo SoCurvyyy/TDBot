@@ -26,7 +26,7 @@ install_app() {
     "$VENV/bin/pip" install --quiet --disable-pip-version-check -r "$APP_DIR/requirements.txt"
 }
 
-# True when the .env has a Discord token (the value itself is never printed).
+# True when the .env has a Discord token and a Roblox key (the values are never printed).
 env_configured() {
-    grep -Eq '^DISCORD_TOKEN=.+' "$ENV_FILE" 2>/dev/null
+    grep -Eq '^DISCORD_TOKEN=.+' "$ENV_FILE" 2>/dev/null && grep -Eq '^ROBLOX_API_KEY=.+' "$ENV_FILE" 2>/dev/null
 }

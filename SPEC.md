@@ -28,7 +28,7 @@ The game already holds all the data. The bot talks to Roblox only through **Open
 | `CH_CASES` | Channel for new or changed cases |
 | `CH_BANS` | Channel for bans and unbans |
 | `CH_AUDIT` | Channel for the staff action log |
-| `ROLE_OWNER`, `ROLE_ADMIN`, `ROLE_SENIORMOD`, `ROLE_MOD`, `ROLE_TRIALMOD` | Discord role IDs |
+| `ROLE_OWNER`, `ROLE_ADMIN`, `ROLE_SENIORMOD`, `ROLE_MOD`, `ROLE_TRIALMOD` | Discord role IDs. Each may list several IDs separated by commas (e.g. three Owner roles). `ROLE_TRIALMOD` holds Trial / Junior Mod roles |
 | `POLL_SECONDS` | Default 60 |
 
 ### Open Cloud key scopes (universe-scoped)

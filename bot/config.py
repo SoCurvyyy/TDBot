@@ -6,6 +6,7 @@ Secret values are never logged. Only key names appear in error messages.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 REQUIRED = (
@@ -33,13 +34,13 @@ class Config:
     ch_cases: int
     ch_bans: int
     ch_audit: int
-    roles: dict[str, int]
+    roles: dict[str, frozenset[int]]  # level (OWNER, ADMIN, ...) -> Discord role IDs
     poll_seconds: int
     state_dir: str
 
     @property
     def staff_role_ids(self) -> set[int]:
-        return {rid for rid in self.roles.values() if rid}
+        return {rid for ids in self.roles.values() for rid in ids}
 
 
 def _int(name: str, raw: str) -> int:
@@ -49,16 +50,19 @@ def _int(name: str, raw: str) -> int:
         raise ConfigError(f"{name} must be a number") from None
 
 
+def _ids(name: str, raw: str) -> frozenset[int]:
+    """One or more IDs separated by commas, spaces or |."""
+    parts = [p for p in re.split(r"[\s,|]+", raw.strip()) if p]
+    return frozenset(_int(name, p) for p in parts)
+
+
 def load() -> Config:
     env = os.environ
     missing = [k for k in REQUIRED if not env.get(k, "").strip()]
     if missing:
         raise ConfigError("Missing settings in /etc/autd-bot/.env: " + ", ".join(missing))
 
-    roles = {}
-    for key in ROLE_KEYS:
-        raw = env.get(key, "").strip()
-        roles[key.removeprefix("ROLE_")] = _int(key, raw) if raw else 0
+    roles = {key.removeprefix("ROLE_"): _ids(key, env.get(key, "")) for key in ROLE_KEYS}
     if not any(roles.values()):
         raise ConfigError("Set at least one ROLE_* id in /etc/autd-bot/.env")
 

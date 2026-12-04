@@ -19,6 +19,10 @@ fi
 echo "== pip install"
 install_app
 
+if ! env_configured; then
+    echo "Code updated. Not restarting: $ENV_FILE still needs DISCORD_TOKEN and ROBLOX_API_KEY."
+    exit 0
+fi
 echo "== restart"
 systemctl restart "$SERVICE"
 sleep 3
