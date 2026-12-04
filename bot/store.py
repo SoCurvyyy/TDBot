@@ -41,9 +41,13 @@ class Store:
         self.db.execute("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)", (k, str(v)))
         self.db.commit()
 
-    @property
-    def seeded(self) -> bool:
-        return self.get_meta("seeded") == "1"
+    def is_seeded(self, part: str) -> bool:
+        """part is "cases" or "audit". Each is seeded by its own first successful read.
+        The old single "seeded" flag (before Dec 4 2026) counts for both."""
+        return self.get_meta(f"seeded_{part}") == "1" or self.get_meta("seeded") == "1"
+
+    def set_seeded(self, part: str) -> None:
+        self.set_meta(f"seeded_{part}", "1")
 
     # ---------------------------------------------------------------- cases
     def get_status(self, user_id: int) -> str | None:

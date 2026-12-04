@@ -91,7 +91,7 @@ All stores use the default scope `global`.
 **Style:** plain, professional embeds, no emoji, one accent color per tier. Times use Discord's `<t:unix:R>` format.
 
 **Implementation notes (Phase 1, as built):**
-- The first poll on a fresh cache records everything already in the stores without posting it. Only activity after that is posted.
+- On a fresh cache, existing cases and existing audit entries are recorded without posting. Cases and the audit log are seeded separately, each on its own first successful read, so a failing Open index (logged as a warning every poll) never silences the audit log. Only activity after that is posted. A Discord refusal (for example a missing channel permission) is logged and retried next poll.
 - An incident is identified by `Rule|Group` (the game stores one per rule per group). An alert is marked as sent in SQLite only after Discord accepts it, so failures retry and nothing is posted twice.
 - The poller reads up to 500 entries of the Open index. The game removes a case from the index on unban or clear, so the bot also re-reads any cached case that drops out of the index. That is how Unbanned is detected.
 - Other status changes (Confirmed, Cleared, Review) post a short embed to `CH_CASES`. A case reopening because of a new incident only posts the incident.

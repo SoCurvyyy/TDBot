@@ -54,17 +54,24 @@ class Poller:
     async def poll(self) -> PollResult:
         async with self._lock:
             res = PollResult()
-            seeding = not self.store.seeded
-            cases_ok = True
+            # Cases and audit are seeded separately, each only after its own read succeeds,
+            # so a failing Open index never keeps the audit log in silent seeding mode.
+            seeding = not self.store.is_seeded("cases")
             try:
                 await self._cases(res, seeding)
             except RobloxError as e:  # e.g. missing scope; still read the audit log
                 res.failures.append(f"open index: {e}")
-                cases_ok = False
-            await self._audit(res, seeding)
-            if seeding and cases_ok:
-                self.store.set_meta("seeded", "1")
-                log.info("First poll: cache filled without posting old alerts. New activity will be posted from now on.")
+                log.warning("Open index cannot be read, so new cases and bans are NOT being posted: %s", e)
+            else:
+                if seeding:
+                    self.store.set_seeded("cases")
+                    log.info("First case read: %d open case(s) recorded without posting. New case activity will be posted from now on.", res.index_entries)
+
+            seeding = not self.store.is_seeded("audit")
+            read = await self._audit(res, seeding)
+            if seeding and read is not None:
+                self.store.set_seeded("audit")
+                log.info("First audit read: %d existing entr(ies) recorded without posting. New staff actions will be posted from now on.", read)
             return res
 
     # ---------------------------------------------------------------- cases
@@ -155,12 +162,13 @@ class Poller:
         self.store.save_case(uid, record, indexed)
 
     # ---------------------------------------------------------------- audit
-    async def _audit(self, res: PollResult, seeding: bool) -> None:
+    async def _audit(self, res: PollResult, seeding: bool) -> int | None:
+        """Post new audit entries. Returns how many entries were read, or None if the read failed."""
         try:
             entries = await self.rbx.get_audit()
         except Exception as e:
             res.failures.append(f"audit: {e}")
-            return
+            return None
         fresh = []
         for entry in entries:  # stored oldest first
             h = audit_hash(entry)
@@ -169,24 +177,28 @@ class Poller:
         if seeding:
             for h, entry in fresh:
                 self.store.add_audit(h, int(entry.get("At") or 0))
-            return
+            return len(fresh)
         skipped = max(0, len(fresh) - MAX_AUDIT)
-        if skipped:
-            for h, entry in fresh[:skipped]:
+        try:
+            if skipped:
+                await self.send(
+                    "audit",
+                    discord.Embed(
+                        title=f"{skipped} older staff action(s) not shown",
+                        description="Too many new entries at once. The newest are below.",
+                        color=R.COLOR_AUDIT,
+                    ),
+                )
+                for h, entry in fresh[:skipped]:
+                    self.store.add_audit(h, int(entry.get("At") or 0))
+                res.posted += 1
+            for h, entry in fresh[skipped:]:
+                await self.send("audit", embeds.audit(entry))
                 self.store.add_audit(h, int(entry.get("At") or 0))
-            await self.send(
-                "audit",
-                discord.Embed(
-                    title=f"{skipped} older staff action(s) not shown",
-                    description="Too many new entries at once. The newest are below.",
-                    color=R.COLOR_AUDIT,
-                ),
-            )
-            res.posted += 1
-        for h, entry in fresh[skipped:]:
-            await self.send("audit", embeds.audit(entry))
-            self.store.add_audit(h, int(entry.get("At") or 0))
-            res.posted += 1
+                res.posted += 1
+        except Exception as e:  # e.g. Discord 403: stop here, keep order, retry next poll
+            res.failures.append(f"posting to CH_AUDIT: {e}")
+        return len(entries)
 
 
 async def run_forever(poller: Poller, seconds: int, ready: asyncio.Event) -> None:
