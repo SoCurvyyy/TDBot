@@ -18,7 +18,7 @@ import discord
 
 from . import embeds
 from . import rules as R
-from .roblox import STORE_OPEN, Roblox
+from .roblox import STORE_OPEN, Roblox, RobloxError
 from .store import Store
 
 log = logging.getLogger("autd.poller")
@@ -55,9 +55,14 @@ class Poller:
         async with self._lock:
             res = PollResult()
             seeding = not self.store.seeded
-            await self._cases(res, seeding)
+            cases_ok = True
+            try:
+                await self._cases(res, seeding)
+            except RobloxError as e:  # e.g. missing scope; still read the audit log
+                res.failures.append(f"open index: {e}")
+                cases_ok = False
             await self._audit(res, seeding)
-            if seeding:
+            if seeding and cases_ok:
                 self.store.set_meta("seeded", "1")
                 log.info("First poll: cache filled without posting old alerts. New activity will be posted from now on.")
             return res
