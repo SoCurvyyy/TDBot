@@ -180,6 +180,15 @@ through the same code as the in-game Staff Panel (`Security.BotQueue` -> `StaffP
 2. Then queue the same ban again with a new `Id` and `Arg.AlreadyBanned=true`. The game records it on the case without banning twice.
 3. The bot must not unban this way. Unban always goes through the queue.
 
+### Implementation notes (Phase 2, as built)
+- `/link status` is `/link show:status` in Discord (a command cannot also be a subcommand group). `/link` and `/unlink` need Mod or above, because Trial Mods cannot send actions; anyone with a staff role can see their status.
+- `/link` replies with the code at once and does not wait for `BotResults`. The Staff Panel's Discord tab processes the queue itself when the code is entered.
+- Buttons follow the case state: Hold or Release, Temp ban and Perm ban or Unban (if banned), and Restore only when held rewards are waiting. Alert messages are shared, so they show every button for the state and check the clicker's role on click. `/case` is private, so it shows only the buttons the member's role allows.
+- Buttons are persistent (custom_id `autd:a:<button>:<userId>`), so alert buttons keep working after a restart.
+- `Clear` asks for an optional incident number. `/case` and incident alerts show `#N`, the 1-based position in `Incidents` that the game uses as `Index`.
+- The ban fallback bypasses the game, so before banning the bot repeats the game's checks: the member must be linked, the target must not be the linked account, the acting role is the lower of the Discord role and the linked account's AUTD group rank (public groups API), and the target must not be staff of that rank or higher. If those checks cannot be completed, the ban is not applied directly and stays queued.
+- A result that arrives after the 2-minute wait is sent as a follow-up while Discord allows it (15 minutes). The action is always in `CH_AUDIT` once a server runs it.
+
 ### Extra Open Cloud key scopes for Phase 2
 - `universe-datastores.objects:create`
 - `universe-datastores.objects:update`
