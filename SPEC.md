@@ -111,19 +111,80 @@ All stores use the default scope `global`.
 
 Nobody may act on their own linked Roblox account. Every action requires a reason, except Hold release and Restore.
 
-## 5. Phase 2 — actions from Discord (needs a small game-side change, done in the game chat)
-The bot never edits case records directly, so there is one code path and no write races with game servers.
-1. The bot adds a command to the queue key `AUTD_Security_Settings_v1 / BotQueue` using an Open Cloud update with etag (If-Match) and a retry:
-   ```
-   {Id=<uuid>, At, Action="Clear"|"Confirm"|"TempBan"|"PermBan"|"Unban"|"Hold"|"Restore"|"SetRule"|"Pause",
-    Arg={UserId, Index?, Days?, Reason?, On?, Rule?, Mode?, Paused?},
-    By={DiscordId, DiscordName, Role, RobloxUserId?}}
-   ```
-2. Then it publishes `{Kind="BotQueue"}` to the MessagingService topic `AUTDSecurity` so a live server picks the command up at once. Servers also check the queue every 60 seconds.
-3. The game (lobby server) takes each command once, checks the role again, and runs it through the same code as the Staff Panel. It writes the result to `BotResults/<Id>`. The audit log records the actor as `Discord:<name>`.
-4. The bot polls `BotResults` and replies to the staff member (ephemeral), then posts to `CH_AUDIT`.
-- Buttons on case embeds: Clear, Confirm, Hold / Release, Temp ban, Perm ban, Unban, Restore. Each opens a modal for the reason (and days). Buttons the clicker's role can't use are greyed out.
-- Ban fallback: if no server takes a ban within 2 minutes, the bot may ban directly through the Open Cloud User Restrictions API (`universe.user-restriction:write`). It uses the same display message, `Banned for exploiting. Case <ID>. Appeal in our Discord: https://discord.gg/Dg2fgTCYSA`, and logs the ban to `BotQueue` so the case record is updated by the next server.
+## 5. Phase 2 — actions from Discord (game side LIVE: Security "2026-12-04 v4", lobby v1577)
+The bot never edits case records. It only appends commands to one key. A lobby server runs each command once,
+through the same code as the in-game Staff Panel (`Security.BotQueue` -> `StaffPanel.Run`).
+
+### Keys (store `AUTD_Security_Settings_v1`, scope `global`)
+| Key | Written by | Shape |
+|---|---|---|
+| `BotQueue` | bot (append only) | JSON list of commands (below). A lobby server claims the whole list atomically and sets it to `[]` |
+| `BotResults` | game | JSON list, oldest first, last 200: `{Id, At, Action, UserId?, Ok, Message}` |
+| `DiscordLinks` | game | JSON object `{ "<discordId>": {UserId, Name, DiscordName, At} }`. Read it to show link status |
+| `DiscordPending` | game | Internal (codes from `LinkStart`). The bot never reads or writes it |
+
+### Command
+```json
+{"Id": "<uuid4>", "At": <unix seconds>, "Action": "<see below>",
+ "Arg": {"UserId": 123, "Index": 2, "Days": 3, "Reason": "...", "On": true, "Rule": "Remote.Flood", "Mode": "Shadow", "Paused": false, "Code": "ABC123", "AlreadyBanned": true},
+ "By": {"DiscordId": "<snowflake as string>", "DiscordName": "<display name>", "Role": "Mod"|"SeniorMod"|"Admin"|"Owner"}}
+```
+- Only the `Arg` fields an action needs are required. Reasons are limited to 200 characters, and control characters are removed.
+- `Id` must be unique. The game ignores an `Id` already in `BotResults`, so retries are safe.
+- Commands older than 1 hour are refused as expired.
+- `By.Role` is the highest staff role the member has in Discord. Trial Mods cannot send actions.
+
+| Action | Arg | Game permission (lower of Discord role and linked group rank) |
+|---|---|---|
+| `LinkStart` | `Code` (6 to 12 characters, A-Z and 0-9) | none: makes the code valid for 15 minutes |
+| `Unlink` | none | none: removes this Discord account's link |
+| `Clear` | `UserId`, `Index?` (one incident, otherwise all), `Reason?` | Mod |
+| `Confirm` | `UserId`, `Reason?` | SeniorMod |
+| `Hold` | `UserId`, `On` (true or false), `Reason?` | SeniorMod |
+| `TempBan` | `UserId`, `Days` (1 to 30), `Reason` (required) | SeniorMod |
+| `PermBan` | `UserId`, `Reason` (required) | Admin |
+| `Unban` | `UserId`, `Reason?` | Admin |
+| `Restore` | `UserId`, `Reason?` | Admin |
+| `SetRule` | `Rule`, `Mode` (`Shadow`, `Enforce` or `Off`) | Owner |
+| `Pause` | `Paused` (true or false) | Owner |
+
+### Write protocol (Open Cloud Data Stores v1)
+1. Read `BotQueue` with `GET .../standard-datastores/datastore/entries/entry`. Keep the `roblox-entry-version` response header. A 404 means the list is empty.
+2. Append the command and write it back with `POST .../entries/entry`:
+   - Add `matchVersion=<version>` when the key exists, or `exclusiveCreate=true` when it doesn't.
+   - Send `content-md5` set to the base64 MD5 of the body.
+   - On 412 or 409, re-read and retry, up to 5 times.
+3. Ping the servers: `POST /messaging-service/v1/universes/{universeId}/topics/AUTDSecurity` with body `{"message": "{\"Kind\":\"BotQueue\"}"}`. The message is JSON text; the game decodes it. Lobby servers also check the queue every 60 seconds.
+4. Poll `BotResults` every 5 seconds for up to 2 minutes, matching on `Id`. Then reply to the staff member (ephemeral) with `Message`. Show `Ok=false` messages as they are. They are written for staff, for example "Administrators and above can give permanent bans."
+5. If nothing comes back after 2 minutes, reply "No lobby server is running; the action will run when one starts." and keep watching `BotResults` for that `Id`. Bans are the exception, below.
+
+### Linking (/link)
+- `/link`: generate a 6-character code (A-Z and 0-9, avoiding 0, O, 1 and I). Queue `LinkStart` with it, then tell the member (ephemeral): "In Roblox, open the Staff Panel, go to the Discord tab, enter CODE within 15 minutes."
+- `/link status`: read `DiscordLinks[discordId]`.
+- `/unlink`: queue `Unlink`.
+- Until linked, every action is refused by the game with "Link your Roblox account first: run /link." The bot may check `DiscordLinks` first and say this itself.
+- The game acts as the linked Roblox account, at the lower of the Discord role and that account's AUTD group role. It logs the actor as `Discord:<DiscordName>` in the case's `Actions` and in `Audit`, and refuses actions on the member's own case.
+
+### Buttons
+- Case embeds (alerts and `/case`) get these buttons: Clear, Confirm, Hold or Release, Temp ban, Perm ban, Unban, Restore.
+- Bans open a modal for the reason, and for days on a temp ban. Other actions take an optional reason.
+- Only show or enable buttons the clicker's Discord role allows. The game re-checks anyway.
+
+### Ban fallback (only when no lobby server answers a TempBan or PermBan within 2 minutes)
+1. Ban directly with `PATCH /cloud/v2/universes/{universeId}/user-restrictions/{userId}?updateMask=gameJoinRestriction`. Set `gameJoinRestriction` to:
+   - `active: true`
+   - `duration`: `"<days*86400>s"` for a temp ban, omitted for a permanent one
+   - `displayReason`: `"Banned for exploiting. Case AC-<userId>-<caseNumber>. Appeal in our Discord: https://discord.gg/Dg2fgTCYSA"`, with `" (N days)"` appended for a temp ban
+   - `privateReason`: `"<caseId> | <action> by Discord:<name>: <reason>"`
+   - `excludeAltAccounts: false`
+2. Then queue the same ban again with a new `Id` and `Arg.AlreadyBanned=true`. The game records it on the case without banning twice.
+3. The bot must not unban this way. Unban always goes through the queue.
+
+### Extra Open Cloud key scopes for Phase 2
+- `universe-datastores.objects:create`
+- `universe-datastores.objects:update`
+- `universe-messaging-service:publish`
+- `universe.user-restriction:write` (ban fallback)
 
 ## 6. Later
 - **Appeals channel:** players open an appeal through a button or form. It creates a thread with the case summary. Admins decide, pending the owner's answer on who makes the final call.
