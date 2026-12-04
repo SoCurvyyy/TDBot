@@ -1,0 +1,30 @@
+[Unit]
+Description=AUTD Security Discord bot
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=autd-bot
+Group=autd-bot
+WorkingDirectory=/opt/autd-bot/app
+EnvironmentFile=/etc/autd-bot/.env
+Environment=PYTHONUNBUFFERED=1
+Environment=STATE_DIR=/var/lib/autd-bot
+ExecStart=/opt/autd-bot/.venv/bin/python -m bot
+Restart=always
+RestartSec=10
+
+# Hardening: the bot only needs outbound HTTPS and its state directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/autd-bot
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
