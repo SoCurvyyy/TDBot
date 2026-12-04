@@ -195,7 +195,7 @@ async def run_forever(poller: Poller, seconds: int, ready: asyncio.Event) -> Non
         started = time.monotonic()
         try:
             r = await poller.poll()
-            msg = f"Poll ok: {r.index_entries} open, {r.cases_checked} case(s) checked, {r.posted} alert(s) posted"
+            msg = f"Poll done: {r.index_entries} open, {r.cases_checked} case(s) checked, {r.posted} alert(s) posted"
             if r.failures:
                 log.warning("%s, %d error(s): %s", msg, len(r.failures), "; ".join(r.failures[:5]))
             else:
