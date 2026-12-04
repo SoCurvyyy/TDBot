@@ -10,18 +10,23 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq git ca-certificates software-properties-common >/dev/null
 
+# A stable (non-pre-release) Python 3.11+ with venv. Ubuntu 22.04's "python3.11" is 3.11.0rc1,
+# so it is skipped and Python 3.12 comes from the deadsnakes PPA instead.
+good_python() {
+    command -v "$1" >/dev/null && "$1" -c 'import sys, venv, ensurepip
+sys.exit(not (sys.version_info >= (3, 11) and sys.version_info.releaselevel == "final"))' 2>/dev/null
+}
 PY=""
-for v in python3.13 python3.12 python3.11; do
-    if command -v "$v" >/dev/null && "$v" -c 'import venv, ensurepip' 2>/dev/null; then PY=$v; break; fi
+for v in python3.13 python3.12 python3.11 python3; do
+    if good_python "$v"; then PY=$(command -v "$v"); break; fi
 done
 if [ -z "$PY" ]; then
-    if ! apt-get install -y -qq python3.11 python3.11-venv >/dev/null 2>&1; then
-        echo "python3.11 not in Ubuntu repos; adding the deadsnakes PPA"
-        add-apt-repository -y ppa:deadsnakes/ppa >/dev/null
-        apt-get update -qq
-        apt-get install -y -qq python3.11 python3.11-venv >/dev/null
-    fi
-    PY=python3.11
+    echo "No stable Python 3.11+ found; installing python3.12 from the deadsnakes PPA"
+    add-apt-repository -y ppa:deadsnakes/ppa >/dev/null
+    apt-get update -qq
+    apt-get install -y -qq python3.12 python3.12-venv >/dev/null
+    PY=$(command -v python3.12)
+    good_python "$PY" || { echo "Python 3.12 install failed" >&2; exit 1; }
 fi
 echo "Using $($PY --version)"
 
@@ -44,7 +49,7 @@ chown autd-bot:autd-bot "$ENV_FILE"
 chmod 600 "$ENV_FILE"
 
 echo "== Virtualenv"
-if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+if [ ! -x "$VENV/bin/python" ] || ! "$VENV/bin/python" -c 'import sys; sys.exit(not (sys.version_info >= (3, 11) and sys.version_info.releaselevel == "final"))'; then
     rm -rf "$VENV"
     "$PY" -m venv "$VENV"
 fi
